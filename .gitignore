@@ -8,3 +8,6 @@ build
 
 # CLI generated data
 data
+
+# Local Paper test server
+.testserver
