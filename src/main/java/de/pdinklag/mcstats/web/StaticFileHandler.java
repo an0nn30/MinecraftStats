@@ -4,8 +4,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -21,6 +26,8 @@ class StaticFileHandler implements HttpHandler {
     private static final String INDEX_FILE_NAME = "index.html";
     private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
     private static final Map<String, String> CONTENT_TYPES = createContentTypes();
+    private static final DateTimeFormatter HTTP_DATE = DateTimeFormatter.RFC_1123_DATE_TIME
+            .withZone(ZoneId.of("GMT")).withLocale(Locale.US);
 
     private final Path documentRoot;
     private final LogWriter log;
@@ -66,7 +73,7 @@ class StaticFileHandler implements HttpHandler {
         if (dot < 0) {
             return DEFAULT_CONTENT_TYPE;
         }
-        final String extension = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        final String extension = name.substring(dot + 1).toLowerCase(Locale.ROOT);
         final String type = CONTENT_TYPES.get(extension);
         return type != null ? type : DEFAULT_CONTENT_TYPE;
     }
@@ -92,6 +99,16 @@ class StaticFileHandler implements HttpHandler {
 
         final long size = Files.size(target);
         exchange.getResponseHeaders().set("Content-Type", contentTypeOf(target));
+
+        final long modifiedMillis = Files.getLastModifiedTime(target).toMillis();
+        final String etag = "\"" + Long.toHexString(size) + "-" + Long.toHexString(modifiedMillis) + "\"";
+        exchange.getResponseHeaders().set("ETag", etag);
+        exchange.getResponseHeaders().set("Last-Modified", HTTP_DATE.format(Instant.ofEpochMilli(modifiedMillis)));
+
+        if (isNotModified(exchange, etag, modifiedMillis)) {
+            exchange.sendResponseHeaders(304, -1);
+            return;
+        }
 
         if (head) {
             // setting the header explicitly and passing -1 sends the length without a body;
@@ -130,5 +147,36 @@ class StaticFileHandler implements HttpHandler {
 
     private static String stripLeadingSlash(String path) {
         return path.startsWith("/") ? path.substring(1) : path;
+    }
+
+    /**
+     * Decides whether the client's cached copy is still current.
+     * If-None-Match takes precedence over If-Modified-Since, as required by HTTP.
+     */
+    private static boolean isNotModified(HttpExchange exchange, String etag, long modifiedMillis) {
+        final String ifNoneMatch = exchange.getRequestHeaders().getFirst("If-None-Match");
+        if (ifNoneMatch != null) {
+            for (String candidate : ifNoneMatch.split(",")) {
+                final String trimmed = candidate.trim();
+                if (trimmed.equals("*") || trimmed.equals(etag)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        final String ifModifiedSince = exchange.getRequestHeaders().getFirst("If-Modified-Since");
+        if (ifModifiedSince != null) {
+            try {
+                final long since = Instant.from(HTTP_DATE.parse(ifModifiedSince)).toEpochMilli();
+                // HTTP dates have one-second resolution, so compare at that granularity
+                return modifiedMillis / 1000L <= since / 1000L;
+            } catch (DateTimeParseException e) {
+                // a malformed date simply means "send the whole thing"
+                return false;
+            }
+        }
+
+        return false;
     }
 }

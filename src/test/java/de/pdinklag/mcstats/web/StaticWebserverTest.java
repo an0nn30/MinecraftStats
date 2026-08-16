@@ -21,6 +21,8 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StaticWebserverTest {
@@ -294,6 +296,63 @@ class StaticWebserverTest {
 
         try (StaticWebserver server = serve(root)) {
             assertEquals("application/octet-stream", contentType(get(server, "/LICENSE")));
+        }
+    }
+
+    @Test
+    void issuesAnETagAndAnswers304WhenItMatches(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "hello".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            HttpResponse<byte[]> first = get(server, "/");
+            assertEquals(200, first.statusCode());
+            String etag = first.headers().firstValue("ETag").orElse(null);
+            assertNotNull(etag);
+            assertNotNull(first.headers().firstValue("Last-Modified").orElse(null));
+
+            HttpResponse<byte[]> second = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort() + "/"))
+                            .header("If-None-Match", etag).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(304, second.statusCode());
+            assertEquals(0, second.body().length);
+        }
+    }
+
+    @Test
+    void issuesANewETagWhenTheFileChanges(@TempDir Path root) throws Exception {
+        Path index = root.resolve("index.html");
+        Files.write(index, "hello".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            String before = get(server, "/").headers().firstValue("ETag").orElse(null);
+
+            // a different length guarantees a different validator regardless of clock resolution
+            Files.write(index, "hello again".getBytes(StandardCharsets.UTF_8));
+
+            HttpResponse<byte[]> after = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort() + "/"))
+                            .header("If-None-Match", before).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, after.statusCode());
+            assertEquals("hello again", new String(after.body(), StandardCharsets.UTF_8));
+            assertNotEquals(before, after.headers().firstValue("ETag").orElse(null));
+        }
+    }
+
+    @Test
+    void answers304ForIfModifiedSince(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "hello".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            String lastModified = get(server, "/").headers().firstValue("Last-Modified").orElse(null);
+            assertNotNull(lastModified);
+
+            HttpResponse<byte[]> second = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort() + "/"))
+                            .header("If-Modified-Since", lastModified).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(304, second.statusCode());
         }
     }
 
