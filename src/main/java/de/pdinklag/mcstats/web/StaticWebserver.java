@@ -5,6 +5,8 @@ import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -25,6 +27,18 @@ public class StaticWebserver implements AutoCloseable {
     private HttpServer server;
     private ExecutorService executor;
 
+    private static final class NamedThreadFactory implements ThreadFactory {
+        private final AtomicInteger counter = new AtomicInteger(0);
+
+        @Override
+        public Thread newThread(Runnable runnable) {
+            final Thread thread = new Thread(runnable);
+            thread.setName("MinecraftStats-webserver-" + counter.incrementAndGet());
+            thread.setDaemon(false);
+            return thread;
+        }
+    }
+
     public StaticWebserver(Path documentRoot, WebserverOptions options, LogWriter log) {
         this.documentRoot = documentRoot;
         this.options = options;
@@ -43,7 +57,7 @@ public class StaticWebserver implements AutoCloseable {
                 .create(new InetSocketAddress(options.getBindAddress(), options.getPort()), 0);
         httpServer.createContext("/", new StaticFileHandler(canonicalRoot, log));
 
-        final ExecutorService pool = Executors.newFixedThreadPool(options.getThreads());
+        final ExecutorService pool = Executors.newFixedThreadPool(options.getThreads(), new NamedThreadFactory());
         httpServer.setExecutor(pool);
         httpServer.start();
 
