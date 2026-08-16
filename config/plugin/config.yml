@@ -30,3 +30,17 @@ players:
   excludeBanned: true
   excludeOps: false
   excludeUUIDs: []
+webserver:
+  # Serve the statistics directly, so that no other webserver is needed.
+  # This is only used if data.documentRoot is not set AND no supported webserver plugin
+  # (dynmap, BlueMap, squaremap) is installed. If either of those applies, this whole section
+  # is ignored and nothing is served by the plugin itself.
+  enabled: true
+  # The port to listen on. The default avoids the supported webserver plugins, which use
+  # 8123 (dynmap), 8100 (BlueMap) and 8080 (squaremap).
+  port: 8474
+  # The address to bind to. Use "127.0.0.1" to only accept connections from the server machine
+  # itself, e.g. when putting a reverse proxy in front of it.
+  bindAddress: "0.0.0.0"
+  # The number of threads used to serve requests.
+  threads: 4

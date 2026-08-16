@@ -7,11 +7,19 @@ import org.bukkit.plugin.Plugin;
 
 import de.pdinklag.mcstats.Config;
 import de.pdinklag.mcstats.FileSystemDataSource;
+import de.pdinklag.mcstats.web.WebserverOptions;
 
 public class BukkitConfig extends Config {
+    private static final String DEFAULT_BIND_ADDRESS = "0.0.0.0";
+    private static final int DEFAULT_PORT = 8474;
+    private static final int DEFAULT_THREADS = 4;
+
     private boolean unpackWebFiles = true;
     private int updateInterval = 5;
     private String webSubdir = "stats";
+    private boolean webserverEnabled = true;
+    private WebserverOptions webserverOptions = new WebserverOptions(DEFAULT_BIND_ADDRESS, DEFAULT_PORT,
+            DEFAULT_THREADS);
 
     public BukkitConfig(Plugin plugin)  {
         // read config
@@ -36,6 +44,18 @@ public class BukkitConfig extends Config {
         unpackWebFiles = bukkitConfig.getBoolean("data.unpackWebFiles", unpackWebFiles);
         updateInterval = bukkitConfig.getInt("data.updateInterval", updateInterval);
         webSubdir = bukkitConfig.getString("data.webSubdir", webSubdir);
+
+        webserverEnabled = bukkitConfig.getBoolean("webserver.enabled", webserverEnabled);
+        try {
+            webserverOptions = new WebserverOptions(
+                    bukkitConfig.getString("webserver.bindAddress", DEFAULT_BIND_ADDRESS),
+                    bukkitConfig.getInt("webserver.port", DEFAULT_PORT),
+                    bukkitConfig.getInt("webserver.threads", DEFAULT_THREADS));
+        } catch (IllegalArgumentException e) {
+            // a bad value must not stop the plugin from loading -- fall back to the defaults
+            plugin.getLogger().warning("Invalid webserver settings (" + e.getMessage()
+                    + "), falling back to " + DEFAULT_BIND_ADDRESS + ":" + DEFAULT_PORT);
+        }
 
         final Path pluginDataPath = plugin.getDataFolder().toPath();
         setEventsPath(pluginDataPath.resolve(bukkitConfig.getString("data.eventsDir")));
@@ -84,5 +104,13 @@ public class BukkitConfig extends Config {
 
     public void setUpdateInterval(int updateInterval) {
         this.updateInterval = updateInterval;
+    }
+
+    public boolean isWebserverEnabled() {
+        return webserverEnabled;
+    }
+
+    public WebserverOptions getWebserverOptions() {
+        return webserverOptions;
     }
 }
