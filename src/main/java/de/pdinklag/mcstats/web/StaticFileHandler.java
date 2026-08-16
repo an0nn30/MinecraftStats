@@ -42,11 +42,25 @@ class StaticFileHandler implements HttpHandler {
     }
 
     @Override
-    public void handle(HttpExchange exchange) throws IOException {
+    public void handle(HttpExchange exchange) {
         try {
             respond(exchange);
+        } catch (IOException e) {
+            // the client went away mid-transfer; with over 200 images per page load this is
+            // routine and must not fill the server console with stack traces
+        } catch (RuntimeException e) {
+            log.writeError("failed to serve " + exchange.getRequestURI(), e);
+            sendErrorQuietly(exchange);
         } finally {
             exchange.close();
+        }
+    }
+
+    private static void sendErrorQuietly(HttpExchange exchange) {
+        try {
+            exchange.sendResponseHeaders(500, -1);
+        } catch (IOException e) {
+            // headers were already sent, or the client is gone; nothing useful left to do
         }
     }
 
@@ -141,12 +155,18 @@ class StaticFileHandler implements HttpHandler {
 
         // normalize() is purely lexical and does not follow symlinks, so canonicalize before
         // deciding whether the target really is inside the document root
-        final Path canonical = target.toRealPath();
+        final Path canonical;
+        try {
+            canonical = target.toRealPath();
+        } catch (IOException e) {
+            // broken symlink, or the file vanished between the checks above and now
+            return target.startsWith(documentRoot) ? target : null;
+        }
         return canonical.startsWith(documentRoot) ? canonical : null;
     }
 
     private static String stripLeadingSlash(String path) {
-        return path.startsWith("/") ? path.substring(1) : path;
+        return path.replaceFirst("^/+", "");
     }
 
     /**

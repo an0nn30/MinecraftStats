@@ -160,6 +160,7 @@ class StaticWebserverTest {
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
             String statusLine = reader.readLine();
+            assertNotNull(statusLine, "server closed the connection without sending a response");
             // e.g. "HTTP/1.1 403 Forbidden"
             return Integer.parseInt(statusLine.split(" ")[1]);
         }
@@ -353,6 +354,79 @@ class StaticWebserverTest {
                             .header("If-Modified-Since", lastModified).GET().build(),
                     HttpResponse.BodyHandlers.ofByteArray());
             assertEquals(304, second.statusCode());
+        }
+    }
+
+    @Test
+    void returns404ForABrokenSymlinkAndKeepsServing(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+        Files.createSymbolicLink(root.resolve("dangling.txt"), root.resolve("does-not-exist.txt"));
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals(404, get(server, "/dangling.txt").statusCode());
+            // the server must still be healthy afterwards
+            assertEquals(200, get(server, "/").statusCode());
+        }
+    }
+
+    @Test
+    void survivesManyConcurrentRequests(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            java.util.List<java.util.concurrent.CompletableFuture<Integer>> pending = new java.util.ArrayList<>();
+            for (int i = 0; i < 50; i++) {
+                pending.add(client
+                        .sendAsync(HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + server.getPort() + "/")).GET().build(),
+                                HttpResponse.BodyHandlers.ofByteArray())
+                        .thenApply(HttpResponse::statusCode));
+            }
+            for (java.util.concurrent.CompletableFuture<Integer> future : pending) {
+                assertEquals(200, future.get());
+            }
+        }
+    }
+
+    @Test
+    void rejectsEscapingSymlinkAsADirectoryComponent(@TempDir Path parent) throws Exception {
+        Path outside = Files.createDirectories(parent.resolve("outside"));
+        Files.write(outside.resolve("secret.txt"), "top secret".getBytes(StandardCharsets.UTF_8));
+        Path root = Files.createDirectories(parent.resolve("web"));
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+        Files.createSymbolicLink(root.resolve("link"), outside);
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals(403, get(server, "/link/secret.txt").statusCode());
+        }
+    }
+
+    @Test
+    void rejectsEncodedSeparatorTraversal(@TempDir Path parent) throws Exception {
+        Files.write(parent.resolve("secret.txt"), "top secret".getBytes(StandardCharsets.UTF_8));
+        Path root = Files.createDirectories(parent.resolve("web"));
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            // com.sun.net.httpserver decodes %2f the same as java.net.URI#getPath() does, turning
+            // this into the ordinary "/../secret.txt" traversal attempt, so it hits the same
+            // containment check and is rejected with 403 (verified empirically)
+            int status = rawStatus(server, "/..%2fsecret.txt");
+            assertEquals(403, status);
+        }
+    }
+
+    @Test
+    void toleratesAMalformedIfModifiedSinceHeader(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "hello".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort() + "/"))
+                            .header("If-Modified-Since", "not-a-date").GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertEquals("hello", new String(response.body(), StandardCharsets.UTF_8));
         }
     }
 
