@@ -39,9 +39,10 @@ class StaticFileHandler implements HttpHandler {
     }
 
     private void respond(HttpExchange exchange) throws IOException {
-        Path target = documentRoot.resolve(stripLeadingSlash(exchange.getRequestURI().getPath())).normalize();
-        if (Files.isDirectory(target)) {
-            target = target.resolve(INDEX_FILE_NAME);
+        final Path target = resolve(exchange.getRequestURI().getPath());
+        if (target == null) {
+            exchange.sendResponseHeaders(403, -1);
+            return;
         }
         if (!Files.isRegularFile(target)) {
             exchange.sendResponseHeaders(404, -1);
@@ -53,6 +54,27 @@ class StaticFileHandler implements HttpHandler {
         try (OutputStream out = exchange.getResponseBody()) {
             Files.copy(target, out);
         }
+    }
+
+    /**
+     * Resolves a request path against the document root.
+     * @param requestPath the path from the request URI
+     * @return the file to serve, or null if the request escapes the document root
+     */
+    private Path resolve(String requestPath) throws IOException {
+        Path target = documentRoot.resolve(stripLeadingSlash(requestPath)).normalize();
+        if (Files.isDirectory(target)) {
+            target = target.resolve(INDEX_FILE_NAME);
+        }
+        if (!Files.exists(target)) {
+            // nothing to canonicalize; the caller turns this into a 404
+            return target.startsWith(documentRoot) ? target : null;
+        }
+
+        // normalize() is purely lexical and does not follow symlinks, so canonicalize before
+        // deciding whether the target really is inside the document root
+        final Path canonical = target.toRealPath();
+        return canonical.startsWith(documentRoot) ? canonical : null;
     }
 
     private static String stripLeadingSlash(String path) {

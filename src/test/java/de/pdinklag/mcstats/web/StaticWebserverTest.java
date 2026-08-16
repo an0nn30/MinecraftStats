@@ -3,8 +3,11 @@ package de.pdinklag.mcstats.web;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -126,5 +129,82 @@ class StaticWebserverTest {
             }
         }
         assertFalse(!survivingNames.isEmpty(), "Worker threads did not shut down: " + survivingNames);
+    }
+
+    @Test
+    void rejectsPathTraversal(@TempDir Path parent) throws Exception {
+        Files.write(parent.resolve("secret.txt"), "top secret".getBytes(StandardCharsets.UTF_8));
+        Path root = Files.createDirectories(parent.resolve("web"));
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            // HttpClient collapses "/../" in the URI before sending, which would test the client
+            // rather than the server, so send this one over a raw socket
+            assertEquals(403, rawStatus(server, "/../secret.txt"));
+            // the percent-encoded form survives HttpClient untouched
+            assertEquals(403, get(server, "/%2e%2e/secret.txt").statusCode());
+        }
+    }
+
+    /** Sends a request line verbatim, without any client-side URI normalization. */
+    private int rawStatus(StaticWebserver server, String rawPath) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", server.getPort())) {
+            socket.getOutputStream().write(
+                    ("GET " + rawPath + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            String statusLine = reader.readLine();
+            // e.g. "HTTP/1.1 403 Forbidden"
+            return Integer.parseInt(statusLine.split(" ")[1]);
+        }
+    }
+
+    @Test
+    void rejectsSymlinksThatEscapeTheDocumentRoot(@TempDir Path parent) throws Exception {
+        Path outside = parent.resolve("secret.txt");
+        Files.write(outside, "top secret".getBytes(StandardCharsets.UTF_8));
+        Path root = Files.createDirectories(parent.resolve("web"));
+        Files.createSymbolicLink(root.resolve("escape.txt"), outside);
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals(403, get(server, "/escape.txt").statusCode());
+        }
+    }
+
+    @Test
+    void allowsSymlinksThatStayInsideTheDocumentRoot(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("real.txt"), "inside".getBytes(StandardCharsets.UTF_8));
+        Files.createSymbolicLink(root.resolve("link.txt"), root.resolve("real.txt"));
+
+        try (StaticWebserver server = serve(root)) {
+            HttpResponse<byte[]> response = get(server, "/link.txt");
+            assertEquals(200, response.statusCode());
+            assertEquals("inside", new String(response.body(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void returns404ForADirectoryWithoutAnIndex(@TempDir Path root) throws Exception {
+        Files.createDirectories(root.resolve("img"));
+        Files.write(root.resolve("img/a.png"), new byte[] { 1, 2, 3 });
+
+        try (StaticWebserver server = serve(root)) {
+            // a directory listing must never be produced
+            HttpResponse<byte[]> response = get(server, "/img/");
+            assertEquals(404, response.statusCode());
+            assertEquals(0, response.body().length);
+        }
+    }
+
+    @Test
+    void returns404ForAMissingFile(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals(404, get(server, "/nope.txt").statusCode());
+        }
     }
 }
