@@ -241,12 +241,13 @@ fi
 
 # --- Run ----------------------------------------------------------------------
 say "Starting Paper ${MC_VERSION} on port ${PORT} (connect to localhost:${PORT}, offline mode)"
-say "Stats web files land in ${WEBROOT}/stats"
 if [[ $WITH_BLUEMAP -eq 1 ]]; then
+    say "Stats web files land in ${WEBROOT}/stats"
     say "BlueMap serves both:  map -> http://localhost:${BLUEMAP_PORT}/   stats -> ${STATS_URL}"
     say "First start downloads Minecraft client assets and renders the map; give it a few minutes."
 else
-    say "  view them with: (cd '${WEBROOT}' && python3 -m http.server 8080)  ->  ${STATS_URL}"
+    say "Stats web files land in ${WEBROOT}"
+    say "  the plugin's built-in webserver serves them directly, no extra step needed -> ${STATS_URL}"
 fi
 say "Stop with /stop or Ctrl+C"
 cd "$SERVER_DIR"

@@ -1,6 +1,8 @@
 package de.pdinklag.mcstats.web;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.BufferedReader;
@@ -91,24 +93,23 @@ class StaticWebserverTest {
         final Set<Thread> threadsBefore = new HashSet<>(Thread.getAllStackTraces().keySet());
 
         // start server and issue a request to materialize the thread pool
-        StaticWebserver server = new StaticWebserver(root, new WebserverOptions("127.0.0.1", 0, 2),
-                new CollectingLogWriter());
-        server.start();
-        get(server, "/");
-
-        // collect webserver worker threads that are now alive
         final Set<Thread> webserverThreads = new HashSet<>();
-        for (Thread t : Thread.getAllStackTraces().keySet()) {
-            if (!threadsBefore.contains(t) && t.getName().startsWith("MinecraftStats-webserver-")) {
-                webserverThreads.add(t);
+        try (StaticWebserver server = new StaticWebserver(root, new WebserverOptions("127.0.0.1", 0, 2),
+                new CollectingLogWriter())) {
+            server.start();
+            get(server, "/");
+
+            // collect webserver worker threads that are now alive
+            for (Thread t : Thread.getAllStackTraces().keySet()) {
+                if (!threadsBefore.contains(t) && t.getName().startsWith("MinecraftStats-webserver-")) {
+                    webserverThreads.add(t);
+                }
             }
+
+            // guard: the pool must have materialized threads, otherwise this test proves nothing
+            assertFalse(webserverThreads.isEmpty(), "No worker threads materialized; test cannot verify shutdown");
         }
-
-        // guard: the pool must have materialized threads, otherwise this test proves nothing
-        assertTrue(!webserverThreads.isEmpty(), "No worker threads materialized; test cannot verify shutdown");
-
-        // close the server and wait for threads to die
-        server.close();
+        // server.close() ran via try-with-resources above; now wait for threads to die
 
         final long deadline = System.currentTimeMillis() + 5000; // 5 second timeout
         while (System.currentTimeMillis() < deadline) {
@@ -131,7 +132,7 @@ class StaticWebserverTest {
                 survivingNames.add(t.getName());
             }
         }
-        assertFalse(!survivingNames.isEmpty(), "Worker threads did not shut down: " + survivingNames);
+        assertTrue(survivingNames.isEmpty(), "Worker threads did not shut down: " + survivingNames);
     }
 
     @Test
@@ -167,6 +168,7 @@ class StaticWebserverTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS) // Files.createSymbolicLink requires elevated privileges/Developer Mode there
     void rejectsSymlinksThatEscapeTheDocumentRoot(@TempDir Path parent) throws Exception {
         Path outside = parent.resolve("secret.txt");
         Files.write(outside, "top secret".getBytes(StandardCharsets.UTF_8));
@@ -179,6 +181,7 @@ class StaticWebserverTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS) // Files.createSymbolicLink requires elevated privileges/Developer Mode there
     void allowsSymlinksThatStayInsideTheDocumentRoot(@TempDir Path root) throws Exception {
         Files.write(root.resolve("real.txt"), "inside".getBytes(StandardCharsets.UTF_8));
         Files.createSymbolicLink(root.resolve("link.txt"), root.resolve("real.txt"));
@@ -240,7 +243,14 @@ class StaticWebserverTest {
         Files.write(root.resolve("data/summary.json.gz"), gzipped);
 
         try (StaticWebserver server = serve(root)) {
-            HttpResponse<byte[]> response = get(server, "/data/summary.json.gz");
+            // real browsers always send Accept-Encoding: gzip; java.net.http.HttpClient does not
+            // send it by default, so without this the test would stay green even if a contributor
+            // added content negotiation that sets Content-Encoding when the client accepts gzip
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort()
+                            + "/data/summary.json.gz"))
+                            .header("Accept-Encoding", "gzip, deflate, br").GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
             assertEquals(200, response.statusCode());
             assertEquals("application/octet-stream", contentType(response));
             assertTrue(response.headers().firstValue("Content-Encoding").isEmpty(),
@@ -358,6 +368,7 @@ class StaticWebserverTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS) // Files.createSymbolicLink requires elevated privileges/Developer Mode there
     void returns404ForABrokenSymlinkAndKeepsServing(@TempDir Path root) throws Exception {
         Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
         Files.createSymbolicLink(root.resolve("dangling.txt"), root.resolve("does-not-exist.txt"));
@@ -389,6 +400,7 @@ class StaticWebserverTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS) // Files.createSymbolicLink requires elevated privileges/Developer Mode there
     void rejectsEscapingSymlinkAsADirectoryComponent(@TempDir Path parent) throws Exception {
         Path outside = Files.createDirectories(parent.resolve("outside"));
         Files.write(outside.resolve("secret.txt"), "top secret".getBytes(StandardCharsets.UTF_8));

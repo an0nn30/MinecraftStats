@@ -18,8 +18,11 @@ public class MinecraftStatsPlugin extends JavaPlugin {
 
     BukkitConfig config;
     private BukkitUpdater updater;
-    private BukkitUpdateTask updateTask;
-    private StaticWebserver builtinWebserver;
+    // written on the async unpack/update tasks, read from onDisable() on the main thread -- volatile
+    // supplies the happens-before edge; without it a stale null here skips close() and leaks the
+    // bound socket, the worker threads and the plugin classloader
+    private volatile BukkitUpdateTask updateTask;
+    private volatile StaticWebserver builtinWebserver;
     private boolean serveOurselves = false;
 
     @Override
@@ -41,7 +44,8 @@ public class MinecraftStatsPlugin extends JavaPlugin {
                 // no other webserver is available, so serve the statistics ourselves
                 final Path documentRoot = getDataFolder().toPath().resolve(BUILTIN_WEB_DIRNAME);
                 getLogger().info("No webserver plugin found -- using the built-in webserver with document root: "
-                        + documentRoot.toAbsolutePath());
+                        + documentRoot.toAbsolutePath()
+                        + " -- set 'webserver.enabled: false' in config.yml to disable this.");
 
                 config.setDocumentRoot(documentRoot);
                 serveOurselves = true;
@@ -76,8 +80,11 @@ public class MinecraftStatsPlugin extends JavaPlugin {
             Files.createDirectories(documentRoot);
             started.start();
             builtinWebserver = started;
-        } catch (IOException e) {
-            // failing to serve must not stop the statistics from being collected and written
+        } catch (IOException | RuntimeException e) {
+            // this runs inside UnpackTask's own try/catch(Exception), which would otherwise log
+            // "Failed to unpack resources" and return BEFORE the updater below is ever scheduled --
+            // failing to serve must never disable statistics collection, so any unchecked failure
+            // here is caught locally instead of being allowed to escape
             getLogger().warning("Failed to start the built-in webserver on "
                     + config.getWebserverOptions().getBindAddress() + ":" + config.getWebserverOptions().getPort()
                     + " (" + e + ") -- statistics are still being collected and written to "

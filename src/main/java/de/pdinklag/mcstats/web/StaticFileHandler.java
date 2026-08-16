@@ -3,6 +3,7 @@ package de.pdinklag.mcstats.web;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -46,8 +47,14 @@ class StaticFileHandler implements HttpHandler {
         try {
             respond(exchange);
         } catch (IOException e) {
-            // the client went away mid-transfer; with over 200 images per page load this is
-            // routine and must not fill the server console with stack traces
+            // a disconnect mid-transfer is routine at 200+ requests per page load and must stay
+            // silent; but a failure before we answered at all (e.g. Files.size()/getLastModifiedTime()
+            // throwing something other than NoSuchFileException) is a real fault and must not vanish --
+            // getResponseCode() stays -1 until sendResponseHeaders() is called, which distinguishes
+            // the two cases exactly
+            if (exchange.getResponseCode() == -1) {
+                log.writeError("failed to serve " + exchange.getRequestURI(), e);
+            }
         } catch (RuntimeException e) {
             // send the response before logging: a LogWriter is an arbitrary implementation, and if
             // it throws, the client must still get its 500 rather than losing the response to that
@@ -113,10 +120,19 @@ class StaticFileHandler implements HttpHandler {
             return;
         }
 
-        final long size = Files.size(target);
-        exchange.getResponseHeaders().set("Content-Type", contentTypeOf(target));
+        final long size;
+        final long modifiedMillis;
+        try {
+            size = Files.size(target);
+            modifiedMillis = Files.getLastModifiedTime(target).toMillis();
+        } catch (NoSuchFileException e) {
+            // the file vanished between the isRegularFile() check above and here -- e.g. the
+            // updater rewrote the document root while this request was in flight; treat it the
+            // same as if it had never existed rather than dropping the connection
+            exchange.sendResponseHeaders(404, -1);
+            return;
+        }
 
-        final long modifiedMillis = Files.getLastModifiedTime(target).toMillis();
         final String etag = "\"" + Long.toHexString(size) + "-" + Long.toHexString(modifiedMillis) + "\"";
         exchange.getResponseHeaders().set("ETag", etag);
         exchange.getResponseHeaders().set("Last-Modified", HTTP_DATE.format(Instant.ofEpochMilli(modifiedMillis)));
@@ -126,9 +142,15 @@ class StaticFileHandler implements HttpHandler {
             return;
         }
 
+        // a 304 must carry its validators but not a body-describing header, so Content-Type is
+        // set only once we know we are actually sending one
+        exchange.getResponseHeaders().set("Content-Type", contentTypeOf(target));
+
         if (head) {
             // setting the header explicitly and passing -1 sends the length without a body;
-            // this was verified against the JDK server rather than assumed
+            // this was verified against the JDK server rather than assumed. This relies on the
+            // isHeadRequest() || rCode == 304 branch in ExchangeImpl#sendResponseHeaders, which was
+            // only added in JDK 18 -- on JDK 17 and earlier this manual header is overwritten with 0
             exchange.getResponseHeaders().set("Content-Length", Long.toString(size));
             exchange.sendResponseHeaders(200, -1);
             return;

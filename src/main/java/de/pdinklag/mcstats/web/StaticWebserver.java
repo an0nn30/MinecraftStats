@@ -55,16 +55,25 @@ public class StaticWebserver implements AutoCloseable {
 
         final HttpServer httpServer = HttpServer
                 .create(new InetSocketAddress(options.getBindAddress(), options.getPort()), 0);
-        httpServer.createContext("/", new StaticFileHandler(canonicalRoot, log));
+        try {
+            httpServer.createContext("/", new StaticFileHandler(canonicalRoot, log));
 
-        final ExecutorService pool = Executors.newFixedThreadPool(options.getThreads(), new NamedThreadFactory());
-        httpServer.setExecutor(pool);
-        httpServer.start();
+            final ExecutorService pool = Executors.newFixedThreadPool(options.getThreads(), new NamedThreadFactory());
+            httpServer.setExecutor(pool);
+            httpServer.start();
 
-        this.server = httpServer;
-        this.executor = pool;
+            this.server = httpServer;
+            this.executor = pool;
+        } catch (RuntimeException e) {
+            // this.server was never assigned, so close() cannot stop it -- without this, a failure
+            // in createContext/newFixedThreadPool/start leaks the already-bound socket
+            httpServer.stop(0);
+            throw e;
+        }
 
-        log.writeLine("Webserver listening on http://" + options.getBindAddress() + ":" + getPort()
+        // 0.0.0.0 is a valid bind address but not a reachable one; show a form a browser can use
+        final String displayHost = "0.0.0.0".equals(options.getBindAddress()) ? "localhost" : options.getBindAddress();
+        log.writeLine("Webserver listening on http://" + displayHost + ":" + getPort()
                 + "/ serving " + canonicalRoot);
     }
 
