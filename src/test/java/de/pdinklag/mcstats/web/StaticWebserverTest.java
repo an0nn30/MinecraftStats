@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -206,5 +207,75 @@ class StaticWebserverTest {
         try (StaticWebserver server = serve(root)) {
             assertEquals(404, get(server, "/nope.txt").statusCode());
         }
+    }
+
+    @Test
+    void setsContentTypeByExtension(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "x".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectories(root.resolve("js"));
+        Files.write(root.resolve("js/app.js"), "x".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("style.css"), "x".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("pic.png"), new byte[] { 1 });
+        Files.write(root.resolve("face.woff2"), new byte[] { 1 });
+        Files.write(root.resolve("odd.bin"), new byte[] { 1 });
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals("text/html; charset=utf-8", contentType(get(server, "/index.html")));
+            assertEquals("text/javascript; charset=utf-8", contentType(get(server, "/js/app.js")));
+            assertEquals("text/css; charset=utf-8", contentType(get(server, "/style.css")));
+            assertEquals("image/png", contentType(get(server, "/pic.png")));
+            assertEquals("font/woff2", contentType(get(server, "/face.woff2")));
+            assertEquals("application/octet-stream", contentType(get(server, "/odd.bin")));
+        }
+    }
+
+    @Test
+    void servesGzipDataRawWithoutContentEncoding(@TempDir Path root) throws Exception {
+        // the frontend fetches these as an arraybuffer and inflates them with pako itself
+        byte[] gzipped = new byte[] { 0x1f, (byte) 0x8b, 0x08, 0x00, 0x11, 0x22, 0x33, 0x44 };
+        Files.createDirectories(root.resolve("data"));
+        Files.write(root.resolve("data/summary.json.gz"), gzipped);
+
+        try (StaticWebserver server = serve(root)) {
+            HttpResponse<byte[]> response = get(server, "/data/summary.json.gz");
+            assertEquals(200, response.statusCode());
+            assertEquals("application/octet-stream", contentType(response));
+            assertTrue(response.headers().firstValue("Content-Encoding").isEmpty(),
+                    "Content-Encoding must not be set, or the browser inflates the body and pako then fails");
+            assertArrayEquals(gzipped, response.body());
+        }
+    }
+
+    @Test
+    void rejectsMethodsOtherThanGetAndHead(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "x".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort() + "/"))
+                            .POST(HttpRequest.BodyPublishers.ofString("x")).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(405, response.statusCode());
+            assertEquals("GET, HEAD", response.headers().firstValue("Allow").orElse(null));
+        }
+    }
+
+    @Test
+    void headReturnsContentLengthButNoBody(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "hello world!".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getPort() + "/"))
+                            .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertEquals(0, response.body().length);
+            assertEquals("12", response.headers().firstValue("Content-Length").orElse(null));
+        }
+    }
+
+    private static String contentType(HttpResponse<byte[]> response) {
+        return response.headers().firstValue("Content-Type").orElse(null);
     }
 }

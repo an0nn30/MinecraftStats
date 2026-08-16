@@ -4,6 +4,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -16,6 +19,8 @@ import de.pdinklag.mcstats.LogWriter;
  */
 class StaticFileHandler implements HttpHandler {
     private static final String INDEX_FILE_NAME = "index.html";
+    private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
+    private static final Map<String, String> CONTENT_TYPES = createContentTypes();
 
     private final Path documentRoot;
     private final LogWriter log;
@@ -38,7 +43,43 @@ class StaticFileHandler implements HttpHandler {
         }
     }
 
+    private static Map<String, String> createContentTypes() {
+        final Map<String, String> types = new HashMap<>();
+        types.put("html", "text/html; charset=utf-8");
+        types.put("js", "text/javascript; charset=utf-8");
+        types.put("css", "text/css; charset=utf-8");
+        types.put("json", "application/json; charset=utf-8");
+        types.put("png", "image/png");
+        types.put("gif", "image/gif");
+        types.put("woff2", "font/woff2");
+        types.put("txt", "text/plain; charset=utf-8");
+        // NOTE: .gz is deliberately a plain binary type and must NEVER be paired with
+        // Content-Encoding: gzip -- the frontend fetches these as an arraybuffer and inflates
+        // them with pako, so letting the browser inflate them first breaks the whole page.
+        types.put("gz", DEFAULT_CONTENT_TYPE);
+        return Collections.unmodifiableMap(types);
+    }
+
+    private static String contentTypeOf(Path path) {
+        final String name = path.getFileName().toString();
+        final int dot = name.lastIndexOf('.');
+        if (dot < 0) {
+            return DEFAULT_CONTENT_TYPE;
+        }
+        final String extension = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        final String type = CONTENT_TYPES.get(extension);
+        return type != null ? type : DEFAULT_CONTENT_TYPE;
+    }
+
     private void respond(HttpExchange exchange) throws IOException {
+        final String method = exchange.getRequestMethod();
+        final boolean head = "HEAD".equals(method);
+        if (!head && !"GET".equals(method)) {
+            exchange.getResponseHeaders().set("Allow", "GET, HEAD");
+            exchange.sendResponseHeaders(405, -1);
+            return;
+        }
+
         final Path target = resolve(exchange.getRequestURI().getPath());
         if (target == null) {
             exchange.sendResponseHeaders(403, -1);
@@ -50,6 +91,16 @@ class StaticFileHandler implements HttpHandler {
         }
 
         final long size = Files.size(target);
+        exchange.getResponseHeaders().set("Content-Type", contentTypeOf(target));
+
+        if (head) {
+            // setting the header explicitly and passing -1 sends the length without a body;
+            // this was verified against the JDK server rather than assumed
+            exchange.getResponseHeaders().set("Content-Length", Long.toString(size));
+            exchange.sendResponseHeaders(200, -1);
+            return;
+        }
+
         exchange.sendResponseHeaders(200, size);
         try (OutputStream out = exchange.getResponseBody()) {
             Files.copy(target, out);
