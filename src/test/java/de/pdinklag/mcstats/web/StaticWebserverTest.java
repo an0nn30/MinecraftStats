@@ -430,6 +430,20 @@ class StaticWebserverTest {
         }
     }
 
+    @Test
+    void returns500ForAnEncodedNulByteAndKeepsServing(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("index.html"), "ok".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            // java.net.URI#getPath() decodes %00 to a NUL character, which Path#resolve/normalize
+            // reject with an unchecked InvalidPathException -- this is what the handle() RuntimeException
+            // branch exists to catch. HttpClient delivers the raw request without rejecting the URI itself.
+            assertEquals(500, get(server, "/a%00b").statusCode());
+            // the server must still be healthy afterwards
+            assertEquals(200, get(server, "/").statusCode());
+        }
+    }
+
     private static String contentType(HttpResponse<byte[]> response) {
         return response.headers().firstValue("Content-Type").orElse(null);
     }

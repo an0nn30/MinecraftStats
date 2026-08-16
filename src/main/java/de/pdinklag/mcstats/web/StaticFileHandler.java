@@ -49,8 +49,10 @@ class StaticFileHandler implements HttpHandler {
             // the client went away mid-transfer; with over 200 images per page load this is
             // routine and must not fill the server console with stack traces
         } catch (RuntimeException e) {
-            log.writeError("failed to serve " + exchange.getRequestURI(), e);
+            // send the response before logging: a LogWriter is an arbitrary implementation, and if
+            // it throws, the client must still get its 500 rather than losing the response to that
             sendErrorQuietly(exchange);
+            log.writeError("failed to serve " + exchange.getRequestURI(), e);
         } finally {
             exchange.close();
         }
@@ -159,7 +161,9 @@ class StaticFileHandler implements HttpHandler {
         try {
             canonical = target.toRealPath();
         } catch (IOException e) {
-            // broken symlink, or the file vanished between the checks above and now
+            // the file vanished between the Files.exists() check above and this call -- e.g. the
+            // updater rewrote the document root while this request was in flight; a merely broken
+            // symlink never reaches this catch, since Files.exists() already returns false for one
             return target.startsWith(documentRoot) ? target : null;
         }
         return canonical.startsWith(documentRoot) ? canonical : null;
