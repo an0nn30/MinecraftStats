@@ -275,6 +275,28 @@ class StaticWebserverTest {
         }
     }
 
+    @Test
+    void setsContentTypeForUppercaseExtensions(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("PIC.PNG"), new byte[] { 1 });
+        Files.write(root.resolve("Style.CSS"), "x".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("DATA.JSON.GZ"), new byte[] { 1 });
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals("image/png", contentType(get(server, "/PIC.PNG")));
+            assertEquals("text/css; charset=utf-8", contentType(get(server, "/Style.CSS")));
+            assertEquals("application/octet-stream", contentType(get(server, "/DATA.JSON.GZ")));
+        }
+    }
+
+    @Test
+    void fallsBackToOctetStreamForExtensionlessFiles(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("LICENSE"), "MIT license text".getBytes(StandardCharsets.UTF_8));
+
+        try (StaticWebserver server = serve(root)) {
+            assertEquals("application/octet-stream", contentType(get(server, "/LICENSE")));
+        }
+    }
+
     private static String contentType(HttpResponse<byte[]> response) {
         return response.headers().firstValue("Content-Type").orElse(null);
     }
