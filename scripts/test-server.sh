@@ -194,13 +194,11 @@ if [[ ! -f "$PLUGIN_CONFIG" ]]; then
         # discover BlueMap - that detection path is what we want to test.
         doc_root="null"
     else
-        # With no map plugin installed, MinecraftStatsPlugin#onEnable returns
-        # early (see the "No document root specified" warning), so point it at
-        # a plain directory instead.
-        WEBROOT="${SERVER_DIR}/webroot"
-        STATS_URL="http://localhost:8080/stats/"
-        mkdir -p "$WEBROOT"
-        doc_root="\"${WEBROOT}\""
+        # No map plugin installed, so the plugin's own webserver takes over. Leave
+        # documentRoot null on purpose - that fallback path is what we want to test.
+        doc_root="null"
+        WEBROOT="${SERVER_DIR}/plugins/MinecraftStats/web"
+        STATS_URL="http://localhost:8474/"
     fi
     cat > "$PLUGIN_CONFIG" <<EOF
 data:
